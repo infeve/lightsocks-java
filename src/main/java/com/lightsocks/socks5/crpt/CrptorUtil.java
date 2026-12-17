@@ -1,9 +1,12 @@
 package com.lightsocks.socks5.crpt;
 
+import java.security.SecureRandom;
 import java.util.HashMap;
 
 public class CrptorUtil {
 	private static HashMap<String, CrptorParam> paraMap = new HashMap<String, CrptorParam>();
+
+	private static final SecureRandom RANDOM = new SecureRandom();
 	
 	static {
 
@@ -24,5 +27,14 @@ public class CrptorUtil {
 
 	public static CrptorParam getCrptorParam(String type) {
 		return paraMap.get(type);
+	}
+
+	/**
+	 * Generates a cryptographically strong random IV.
+	 */
+	public static byte[] randomBytes(int length) {
+		byte[] bytes = new byte[length];
+		RANDOM.nextBytes(bytes);
+		return bytes;
 	}
 }

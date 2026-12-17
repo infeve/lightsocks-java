@@ -17,76 +17,114 @@ import com.lightsocks.socks5.crpt.CrptorParam;
 import com.lightsocks.socks5.crpt.CrptorUtil;
 import com.lightsocks.socks5.handler.SIVHandler;
 import com.lightsocks.socks5.util.ConfigUtil;
+import com.lightsocks.socks5.util.Protocol;
 
 public class Server {
-	
+
 	private static final Logger s_logger = Logger.getLogger(Server.class
 			.getName());
 
-	private static EventLoopGroup bossGroup = new NioEventLoopGroup(); // (1)
+	private static EventLoopGroup bossGroup = new NioEventLoopGroup();
 	private static EventLoopGroup workerGroup = new NioEventLoopGroup();
-	private static EventLoopGroup workerGroup2 = new NioEventLoopGroup();
 	public static Config AppConfig = null;
 
 	public static void main(String[] args) throws Exception {
 		ConfigUtil util = new ConfigUtil();
 		util.parseConfig(args);
-		if (checkParams(util)) {
-			new ServerListener(Server.AppConfig.getServerIp(), Server.AppConfig.getServerPort(), bossGroup, workerGroup)
-					.run();
-		} else if (util.getValue("-h") != null || util.getValue("--h") != null
-				|| util.getValue("-help") != null
-				|| util.getValue("--help") != null) {
+		if (isHelp(util)) {
 			printUsage();
+			return;
 		}
+		if (!checkParams(util)) {
+			return;
+		}
+		new ServerListener(Server.AppConfig.getServerIp(), Server.AppConfig
+				.getServerPort(), bossGroup, workerGroup).run();
 	}
-	
+
+	private static boolean isHelp(ConfigUtil util) {
+		return util.getValue("-h") != null || util.getValue("--h") != null
+				|| util.getValue("-help") != null
+				|| util.getValue("--help") != null;
+	}
+
 	private static void printUsage() {
 		StringBuilder help = new StringBuilder();
-		help.append("Usage of  lightsocks-server: java -jar ligthsocks-server.jar \r\n");
+		help.append("Usage of  lightsocks-server: java -jar lightsocks-server.jar \r\n");
 		help.append("-c=config.properties            specify config file  \r\n");
 		help.append("-s=192.168.1.102                server address \r\n");
 		help.append("-p=8888                         server port \r\n");
 		help.append("-k=Password!01                  password \r\n");
 		help.append("-m=aes-cfb-128                  default aes-cfb-128 \r\n");
 		help.append("if there is no args,application will search config.properties in classpath.");
-		s_logger.info(help.toString());
+		System.out.println(help.toString());
 	}
 
 	private static boolean checkParams(ConfigUtil util) {
 		Config config = new Config();
-		if (util.getValue("-s") != null) {
-			config.setServerIp(util.getValue("-s"));
-		} else {
-			s_logger.info("must specify server address");
+
+		String serverIp = util.getValue("-s");
+		if (isBlank(serverIp)) {
+			s_logger.severe("must specify server address (-s)");
 			return false;
 		}
-		if (util.getValue("-p") != null) {
-			config.setServerPort(Integer.parseInt(util.getValue("-p")));
-		} else {
-			s_logger.info("must specify server port");
+		config.setServerIp(serverIp.trim());
+
+		Integer serverPort = parsePort(util.getValue("-p"), "server port");
+		if (serverPort == null) {
 			return false;
 		}
-		if (util.getValue("-k") != null) {
-			config.setPassword(util.getValue("-k"));
-		} else {
-			s_logger.info("must specify password");
+		config.setServerPort(serverPort.intValue());
+
+		String password = util.getValue("-k");
+		if (password == null || password.length() == 0) {
+			s_logger.severe("must specify password (-k)");
 			return false;
 		}
-		
+		config.setPassword(password);
+
 		String mode = util.getValue("-m");
-		if (mode == null) {
+		if (isBlank(mode)) {
 			mode = "aes-cfb-128";
 		}
+		mode = mode.trim();
 		CrptorParam param = CrptorUtil.getCrptorParam(mode);
+		if (param == null) {
+			s_logger.severe("unsupported method: " + mode
+					+ " (supported: aes-cfb-128, blowfish)");
+			return false;
+		}
+		config.setMode(mode);
 		config.setCrptorParam(param);
 		AppConfig = config;
 		return true;
 	}
 
+	private static Integer parsePort(String value, String name) {
+		if (isBlank(value)) {
+			s_logger.severe("must specify " + name);
+			return null;
+		}
+		try {
+			int port = Integer.parseInt(value.trim());
+			if (port < 1 || port > 65535) {
+				s_logger.severe("invalid " + name + ": " + value);
+				return null;
+			}
+			return Integer.valueOf(port);
+		} catch (NumberFormatException ex) {
+			s_logger.severe("invalid " + name + ": " + value);
+			return null;
+		}
+	}
+
+	private static boolean isBlank(String value) {
+		return value == null || value.trim().length() == 0;
+	}
+
 	private final static class ServerListener {
-		private static final Logger s_logger = Logger.getLogger(ServerListener.class
-				.getName());
+		private static final Logger s_logger = Logger
+				.getLogger(ServerListener.class.getName());
 
 		private EventLoopGroup bossGroup;
 		private EventLoopGroup workerGroup;
@@ -103,38 +141,33 @@ public class Server {
 
 		public void run() throws Exception {
 			try {
-				ServerBootstrap b = new ServerBootstrap(); // (2)
+				ServerBootstrap b = new ServerBootstrap();
 				b.group(bossGroup, workerGroup)
-						.channel(NioServerSocketChannel.class) // (3)
-						.childHandler(new ChannelInitializer<SocketChannel>() { // (4)
-									@Override
-									public void initChannel(SocketChannel ch)
-											throws Exception {
-										ch.pipeline()
-												.addLast(
-														new LengthFieldBasedFrameDecoder(
-																Integer.MAX_VALUE,
-																4, 4),
-														new SIVHandler());
-									}
-								}).option(ChannelOption.SO_BACKLOG, 128) // (5)
-						.childOption(ChannelOption.SO_KEEPALIVE, true); // (6)
+						.channel(NioServerSocketChannel.class)
+						.option(ChannelOption.SO_BACKLOG, 128)
+						.option(ChannelOption.SO_REUSEADDR, true)
+						.childOption(ChannelOption.SO_KEEPALIVE, true)
+						.childOption(ChannelOption.TCP_NODELAY, true)
+						.childHandler(new ChannelInitializer<SocketChannel>() {
+							@Override
+							protected void initChannel(SocketChannel ch)
+									throws Exception {
+								ch.pipeline()
+										.addLast(
+												new LengthFieldBasedFrameDecoder(
+														Protocol.MAX_FRAME_LENGTH,
+														4, 4),
+												new SIVHandler());
+							}
+						});
 
-				// Bind and start to accept incoming connections.
-				ChannelFuture f = b.bind(addr, port).sync(); // (7)
-
+				ChannelFuture f = b.bind(addr, port).sync();
 				s_logger.info("start.../" + addr + ":" + port);
-				// Wait until the server socket is closed.
-				// In this example, this does not happen, but you can do that to
-				// gracefully
-				// shut down your server.
 				f.channel().closeFuture().sync();
 				s_logger.info("stop.../" + addr + ":" + port);
 			} finally {
 				workerGroup.shutdownGracefully();
-				workerGroup2.shutdownGracefully();
 				bossGroup.shutdownGracefully();
-	
 			}
 		}
 	}
@@ -146,10 +179,5 @@ public class Server {
 	public static EventLoopGroup getWorkerGroup() {
 		return workerGroup;
 	}
-
-	public static EventLoopGroup getWorkerGroup2() {
-		return workerGroup2;
-	}
-
 
 }

@@ -7,7 +7,7 @@ A fast proxy that helps you bypass firewalls.
  *  maven
 
 ### Quickstart
-Run the script server_start.sh or client_start.sh on terminal,change setttings through [src/main/resources/config.properties](https://github.com/lightsocks/lightsocks-java/blob/master/src/main/resources/config.properties),see the detail below.
+Run the script server_start.sh or client_start.sh on terminal, change settings through [src/main/resources/config.properties](https://github.com/lightsocks/lightsocks-java/blob/master/src/main/resources/config.properties), see the detail below.
 
 ### How to build
 ```
@@ -19,7 +19,7 @@ On Client
 
 mvn package -Pclient
 ```
-this tool is implemented by netty , you can get more information from [netty.io](http://netty.io),there is also a maven plugin [maven-shade-plugin](http://maven.apache.org/plugins/maven-shade-plugin/) for packaging the dependency  into one jar .
+This tool is implemented by Netty 4.1, you can get more information from [netty.io](http://netty.io), there is also a maven plugin [maven-shade-plugin](http://maven.apache.org/plugins/maven-shade-plugin/) for packaging the dependencies into one jar.
 
 ### How to use
 
@@ -40,7 +40,7 @@ On Client
 java -jar lightsocks-client.jar -c=config.properties
 
 Change proxy settings of your browser to
-SOCKS5 127.0.0.1:8888
+SOCKS5 127.0.0.1:1080
 ```
 ### Proxy settings
 Use SwitchyOmega Plugin on chrome is quite helpful.

@@ -2,6 +2,7 @@ package com.lightsocks.socks5.crpt;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.nio.charset.StandardCharsets;
 
 public final class KeyUtil {
 
@@ -15,26 +16,23 @@ public final class KeyUtil {
 		int md5Len = 16;
 		int cnt = (keyLen - 1) / md5Len + 1;
 		byte[] m = new byte[cnt * md5Len];
-		byte[] passBytes = password.getBytes();
+		byte[] passBytes = password.getBytes(StandardCharsets.UTF_8);
 		byte[] sum = md5Sum(passBytes);
-		for (int i = 0; i < sum.length; i++) {
-			m[i] = sum[i];
-		}
-		byte[] d = new byte[md5Len + password.length()];
+		System.arraycopy(sum, 0, m, 0, md5Len);
+		byte[] d = new byte[md5Len + passBytes.length];
 		int start = 0;
 		for (int i = 1; i < cnt; i++) {
 			start += md5Len;
-			for (int j = 0; j < md5Len; j++) {
-				d[j] = m[start - md5Len + j];
-			}
-			for (int j = 0; j < passBytes.length; j++) {
-				d[md5Len + j] = passBytes[j];
-			}
+			System.arraycopy(m, start - md5Len, d, 0, md5Len);
+			System.arraycopy(passBytes, 0, d, md5Len, passBytes.length);
 			byte[] sumd = md5Sum(d);
-			for (int j = 0; j < sumd.length; j++) {
-				m[start + j] = sumd[j];
-			}
+			System.arraycopy(sumd, 0, m, start, md5Len);
 		}
-		return m;
+		if (m.length == keyLen) {
+			return m;
+		}
+		byte[] key = new byte[keyLen];
+		System.arraycopy(m, 0, key, 0, keyLen);
+		return key;
 	}
 }

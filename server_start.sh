@@ -1,11 +1,12 @@
-#!/usr/bin/env  bash
+#!/usr/bin/env bash
+set -e
 
-mvn clean  package -Pserver
+cd "$(dirname "$0")"
+
+mvn clean package -Pserver
 
 cp src/main/resources/config.properties target/config.properties
 
-cd "target"
+cd target
 
-pwd
-
-java -jar lightsocks-server.jar -c=config.propeties
+java -jar lightsocks-server.jar -c=config.properties

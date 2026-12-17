@@ -13,3 +13,10 @@ hs_err_pid*
 .classpath 
 .project
 .settings/
+
+# Maven build output
+target/
+dependency-reduced-pom.xml
+
+# macOS
+.DS_Store

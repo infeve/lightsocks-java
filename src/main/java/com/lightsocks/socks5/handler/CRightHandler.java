@@ -2,26 +2,36 @@ package com.lightsocks.socks5.handler;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
-import io.netty.channel.ChannelHandlerAdapter;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 
-import java.util.Random;
+import java.util.logging.Logger;
 
 import com.lightsocks.socks5.Client;
+import com.lightsocks.socks5.crpt.CrptorParam;
+import com.lightsocks.socks5.crpt.CrptorUtil;
 import com.lightsocks.socks5.crpt.Icrptor;
 import com.lightsocks.socks5.crpt.IcrptorImp;
 import com.lightsocks.socks5.crpt.KeyUtil;
+import com.lightsocks.socks5.util.Protocol;
 
-public class CRightHandler extends ChannelHandlerAdapter implements
+/**
+ * Server side connection of the client. Handles IV exchange, encryption of
+ * outgoing data and decryption of incoming data.
+ */
+public class CRightHandler extends ChannelInboundHandlerAdapter implements
 		ForwardAdapter {
+
+	private static final Logger s_logger = Logger.getLogger(CRightHandler.class
+			.getName());
 
 	private Icrptor decrpt;
 	private Icrptor encrptor;
 	private ChannelHandlerContext ctx;
-	private ForwardAdapter forwardWriter;
-	private volatile boolean isInitEncrptor = false;
-	private volatile boolean close = false;
-	private boolean isInitDecrptor = false;
+	private final ForwardAdapter forwardWriter;
+	private boolean isInitEncrptor;
+	private boolean isInitDecrptor;
+	private boolean close;
 
 	public CRightHandler(ForwardAdapter write) {
 		this.forwardWriter = write;
@@ -30,139 +40,171 @@ public class CRightHandler extends ChannelHandlerAdapter implements
 	@Override
 	public void channelActive(ChannelHandlerContext ctx) throws Exception {
 		this.ctx = ctx;
-		// ctx.fireChannelActive();
 		forwardWriter.attach(this);
-
 	}
 
 	@Override
 	public void channelRead(ChannelHandlerContext ctx, Object msg)
 			throws Exception {
-		if (!isInitDecrptor) {
-			byte[] iv = recvIV(ctx, msg);
-			if (iv != null) {
-				initDecrptor(iv);
+		ByteBuf buf = (ByteBuf) msg;
+		try {
+			if (!isInitDecrptor) {
+				byte[] iv = parseIv(buf);
+				if (iv == null) {
+					closeNotify();
+					return;
+				}
+				initDecryptor(iv);
 				isInitDecrptor = true;
 				forwardWriter.forwardReadyNotify();
 				return;
 			}
-		}
-		if (isInitDecrptor) {
-
-			ByteBuf m = (ByteBuf) msg;
-			int validate = m.readInt(); // read the validate length
-			int length = m.readInt(); // read the content length
+			if (buf.readableBytes() < Protocol.FRAME_HEADER_LENGTH) {
+				closeNotify();
+				return;
+			}
+			int validate = buf.readInt();
+			int length = buf.readInt();
+			if (!isValid(validate, length, buf.readableBytes())) {
+				closeNotify();
+				return;
+			}
 			byte[] content = new byte[length];
-			m.readBytes(content);
-			m.release();
-			ByteBuf buf = Unpooled.wrappedBuffer(decrpt.update(content), 0, validate);
-			forwardWriter.forward(buf);
+			buf.readBytes(content);
+			byte[] plain = decrpt.update(content);
+			if (plain == null || plain.length < validate) {
+				closeNotify();
+				return;
+			}
+			if (validate == 0) {
+				return;
+			}
+			ByteBuf out = Unpooled.wrappedBuffer(plain, 0, validate);
+			forwardWriter.forward(out);
+		} catch (Exception e) {
+			s_logger.warning("failed to process server data: " + e);
+			closeNotify();
+		} finally {
+			buf.release();
 		}
+	}
 
+	private byte[] parseIv(ByteBuf buf) {
+		if (buf.readableBytes() < Protocol.FRAME_HEADER_LENGTH) {
+			return null;
+		}
+		int validate = buf.readInt();
+		int length = buf.readInt();
+		int expected = Client.AppConfig.getCrptorParam().getIvLen();
+		if (validate != expected || length != validate
+				|| buf.readableBytes() < length) {
+			return null;
+		}
+		byte[] iv = new byte[validate];
+		buf.readBytes(iv);
+		return iv;
+	}
+
+	private boolean isValid(int validate, int length, int readable) {
+		return validate >= 0 && length >= validate && length <= readable
+				&& length <= Protocol.MAX_CONTENT_LENGTH;
 	}
 
 	@Override
 	public void channelInactive(ChannelHandlerContext ctx) throws Exception {
-		// ctx.fireChannelInactive();
 		close = true;
 		if (forwardWriter != null) {
 			forwardWriter.closeNotify();
 		}
+		super.channelInactive(ctx);
 	}
 
 	@Override
-	public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-		cause.printStackTrace();
-		ctx.close();
-	}
-
 	public void forward(ByteBuf m) throws Exception {
-		if (!isInitEncrptor) {
-			initEncrptor();
-			byte[] iv = encrptor.getIv();
-			write(iv,iv.length);
-			isInitEncrptor = true;
+		if (m == null) {
+			return;
 		}
-		int total = m.readableBytes();
-		int left = total % Client.AppConfig.getCrptorParam().getKeyLen();
-		int first = total - left;
-		if (first != 0) {
-			byte[] firstBulk = new byte[first];
-			m.readBytes(firstBulk);
-			byte[] dst = encrptor.update(firstBulk);
-			if (dst != null) {
-				write(dst,first);
-				
+		try {
+			if (m.readableBytes() == 0) {
+				return;
 			}
+			if (close || ctx == null || !ctx.channel().isActive()) {
+				return;
+			}
+			if (!isInitEncrptor) {
+				initEncryptor();
+				byte[] iv = encrptor.getIv();
+				write(iv, iv.length);
+				isInitEncrptor = true;
+			}
+			int total = m.readableBytes();
+			int block = Client.AppConfig.getCrptorParam().getIvLen();
+			int padded = ((total + block - 1) / block) * block;
+			byte[] plain = new byte[padded];
+			m.readBytes(plain, 0, total);
+			byte[] cipher = encrptor.update(plain);
+			if (cipher == null || cipher.length < total) {
+				closeNotify();
+				return;
+			}
+			write(cipher, total);
+		} catch (Exception e) {
+			s_logger.warning("failed to encrypt/forward: " + e);
+			closeNotify();
+		} finally {
+			m.release();
 		}
-		if (left != 0) {
-			byte[] LeftBulk = new byte[left];
-			m.readBytes(LeftBulk);
-			byte[] end = new byte[Client.AppConfig.getCrptorParam().getKeyLen()];
-			for (int i = 0; i < left; i++) {
-				end[i] = LeftBulk[i];
-			}
-			byte[] dst = encrptor.update(end);
-			if (dst != null) {
-				write(dst,left);
-			}
-		}
-		m.release();
 	}
 
+	@Override
 	public void attach(ForwardAdapter target) {
-
+		// not used on this side
 	}
 
+	@Override
 	public void forwardReadyNotify() {
-
+		// not used on this side
 	}
-	
+
+	@Override
 	public void closeNotify() {
 		if (!close) {
 			close = true;
-			this.ctx.close();
+			if (ctx != null) {
+				ctx.close();
+			}
 		}
 	}
 
-	private void initEncrptor() throws Exception {
-		byte[] iv = new byte[Client.AppConfig.getCrptorParam().getIvLen()];
-		Random random1 = new Random(256);
-		random1.nextBytes(iv);
-		encrptor = new IcrptorImp(KeyUtil.evpBytesToKey(Client.AppConfig
-				.getPassword(), Client.AppConfig.getCrptorParam().getKeyLen()),
-				iv, Client.AppConfig.getCrptorParam().getMode(),
-				Client.AppConfig.getCrptorParam().getType(), 0);
+	private void initEncryptor() throws Exception {
+		CrptorParam param = Client.AppConfig.getCrptorParam();
+		byte[] iv = CrptorUtil.randomBytes(param.getIvLen());
+		byte[] key = KeyUtil.evpBytesToKey(Client.AppConfig.getPassword(),
+				param.getKeyLen());
+		encrptor = new IcrptorImp(key, iv, param.getMode(), param.getType(), 0);
 		encrptor.init();
 	}
 
-	private void initDecrptor(byte[] iv) throws Exception {
-		decrpt = new IcrptorImp(KeyUtil.evpBytesToKey(Client.AppConfig
-				.getPassword(), Client.AppConfig.getCrptorParam().getKeyLen()),
-				iv, Client.AppConfig.getCrptorParam().getMode(),
-				Client.AppConfig.getCrptorParam().getType(), 1);
+	private void initDecryptor(byte[] iv) throws Exception {
+		CrptorParam param = Client.AppConfig.getCrptorParam();
+		byte[] key = KeyUtil.evpBytesToKey(Client.AppConfig.getPassword(),
+				param.getKeyLen());
+		decrpt = new IcrptorImp(key, iv, param.getMode(), param.getType(), 1);
 		decrpt.init();
 	}
 
-	private void write(byte[] data,int validate) {
-		ByteBuf buf = ctx.alloc().buffer(8 + data.length);
+	private void write(byte[] data, int validate) {
+		ByteBuf buf = ctx.alloc().buffer(
+				Protocol.FRAME_HEADER_LENGTH + data.length);
 		buf.writeInt(validate);
 		buf.writeInt(data.length);
 		buf.writeBytes(data);
 		ctx.writeAndFlush(buf);
 	}
 
-	private byte[] recvIV(ChannelHandlerContext ctx, Object msg) {
-		ByteBuf buf = (ByteBuf) msg;
-		if (buf.readableBytes() < 8) {
-			return null;
-		}
-		int validate = buf.readInt(); // read the validate length
-		buf.readInt(); // read the content length
-		byte[] iv = new byte[validate];
-		buf.readBytes(iv);
-		buf.release();
-		return iv;
+	@Override
+	public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+		s_logger.warning("server connection error: " + cause);
+		closeNotify();
 	}
-
 }

@@ -1,33 +1,41 @@
 package com.lightsocks.socks5.handler;
 
 import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelHandlerAdapter;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 
-public class SIVHandler extends ChannelHandlerAdapter {
+import com.lightsocks.socks5.Server;
+import com.lightsocks.socks5.util.Protocol;
+
+/**
+ * Reads the IV sent by the client for the server to client direction and
+ * installs the destination-address handler.
+ */
+public class SIVHandler extends ChannelInboundHandlerAdapter {
 
 	@Override
-	public void channelRead(ChannelHandlerContext ctx, Object msg) {
-		byte[] iv = recvIV(ctx, msg);
-		if (iv != null) {
-			ctx.pipeline().replace(this, "myHandler", new SDstHandler(iv));
-		} else {
-			ctx.close();
-		}
-	}
-
-	private byte[] recvIV(ChannelHandlerContext ctx, Object msg) {
+	public void channelRead(ChannelHandlerContext ctx, Object msg)
+			throws Exception {
 		ByteBuf buf = (ByteBuf) msg;
-		if (buf.readableBytes() < 8) {
+		try {
+			if (buf.readableBytes() < Protocol.FRAME_HEADER_LENGTH) {
+				ctx.close();
+				return;
+			}
+			int validate = buf.readInt();
+			int length = buf.readInt();
+			int expected = Server.AppConfig.getCrptorParam().getIvLen();
+			if (validate != expected || length != validate
+					|| buf.readableBytes() < length) {
+				ctx.close();
+				return;
+			}
+			byte[] iv = new byte[validate];
+			buf.readBytes(iv);
+			ctx.pipeline().replace(this, "dstHandler", new SDstHandler(iv));
+		} finally {
 			buf.release();
-			return null;
 		}
-		int validate = buf.readInt(); // read the validate length
-		buf.readInt(); // read the content length
-		byte[] iv = new byte[validate];
-		buf.readBytes(iv);
-		buf.release();
-		return iv;
 	}
 
 	@Override
@@ -35,5 +43,4 @@ public class SIVHandler extends ChannelHandlerAdapter {
 		cause.printStackTrace();
 		ctx.close();
 	}
-
 }
